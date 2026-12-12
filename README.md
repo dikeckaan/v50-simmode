@@ -44,6 +44,13 @@ Requires root with Magisk 20.4 or newer (tested on Magisk 28.1, firmware `V50_V1
 - Changes must be `POST` requests with `Content-Type: application/json`. A web page on another site cannot send such a request without a CORS preflight, which this server never answers, so it cannot change settings through your browser.
 - Parameters are checked against fixed lists; nothing from a request reaches a shell command or AT command directly.
 
+## Releases
+
+Every push to `main` builds the zip and publishes it as a GitHub release (`.github/workflows/release.yml`). The release tag is the `version` in `module.prop`:
+
+- Raise `version` (and `versionCode`) for a new release.
+- A push with the same version replaces that release's zip, so it always matches `main`.
+
 ## Uninstall
 
 Remove the module in Magisk. `uninstall.sh` sets the stock dual-SIM mode back and deletes the saved settings in `/data/adb/v50_simmode`.

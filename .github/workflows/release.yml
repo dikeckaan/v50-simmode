@@ -1,0 +1,49 @@
+# Builds the Magisk zip on every push to main and publishes it as a release.
+# The tag comes from module.prop: a new version gets a new release; a push with the same version
+# replaces that release's zip, so the release always matches main.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check shell syntax
+        run: |
+          for f in service.sh common.sh action.sh uninstall.sh customize.sh www/cgi-bin/api; do sh -n "$f"; done
+
+      - name: Build zip
+        id: build
+        run: |
+          version=$(sed -n 's/^version=//p' module.prop)
+          [ -n "$version" ] || { echo "no version in module.prop" >&2; exit 1; }
+          zip=$(./build.sh)
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.build.outputs.version }}
+          ZIP: ${{ steps.build.outputs.zip }}
+        run: |
+          notes="Built from ${GITHUB_SHA::7}. Install the zip in Magisk and restart; the panel is at http://192.168.0.1:8899."
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release upload "$VERSION" "$ZIP" --clobber
+            gh release edit "$VERSION" --notes "$notes"
+          else
+            gh release create "$VERSION" "$ZIP" --title "$VERSION" --notes "$notes" --target "$GITHUB_SHA"
+          fi
