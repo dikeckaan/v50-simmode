@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>V50 Mode</title>
+<style>
+  :root { --bg:#111418; --card:#1a1e25; --fg:#e6e8ec; --muted:#959cab; --line:#2a303a; --acc:#4f8cff; --ok:#4ade80; --warn:#fbbf24; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  body { margin:0; font:15px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--fg); }
+  main { max-width:520px; margin:0 auto; padding:16px; }
+  h1 { font-size:18px; margin:4px 0 14px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:14px; margin-bottom:12px; }
+  h2 { font-size:12px; text-transform:uppercase; letter-spacing:.05em; color:var(--muted); margin:0 0 10px; }
+  dl { display:grid; grid-template-columns:auto 1fr; gap:4px 14px; margin:0; }
+  dt { color:var(--muted); } dd { margin:0; font-variant-numeric:tabular-nums; word-break:break-word; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; }
+  button { font:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:#222731; color:var(--fg); cursor:pointer; }
+  button:hover:not(:disabled) { border-color:#3a4250; }
+  button.on { background:var(--acc); border-color:var(--acc); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  p.note { color:var(--muted); font-size:13px; margin:10px 0 0; }
+  .msg { min-height:20px; font-size:14px; margin-top:4px; }
+  .ok { color:var(--ok); } .warn { color:var(--warn); }
+</style>
+</head>
+<body>
+<main>
+  <h1>V50 SIM &amp; Network Mode</h1>
+
+  <section>
+    <h2>Status</h2>
+    <dl>
+      <dt>SIM</dt><dd id="s-sim">…</dd>
+      <dt>Operator</dt><dd id="s-op">…</dd>
+      <dt>Connection</dt><dd id="s-rat">…</dd>
+      <dt>5G (NR)</dt><dd id="s-nr">…</dd>
+    </dl>
+  </section>
+
+  <section>
+    <h2>SIM mode</h2>
+    <div class="row">
+      <button data-sim="psim">Physical SIM only</button>
+      <button data-sim="dual">Physical + built-in SIMs</button>
+    </div>
+    <p class="note">The built-in SIMs are the cards inside the device. A SIM mode change takes effect after a restart.</p>
+    <div class="row" id="reboot-row" hidden style="margin-top:10px">
+      <button id="reboot" class="on">Restart now</button>
+    </div>
+  </section>
+
+  <section>
+    <h2>Network mode</h2>
+    <div class="row">
+      <button data-net="auto">Automatic</button>
+      <button data-net="nsa">5G NSA only</button>
+      <button data-net="lte">4G only</button>
+      <button data-net="sa">5G SA only</button>
+    </div>
+    <p class="note">Applied right away: the radio turns off and on for a few seconds. Many operators do not accept 5G SA yet; in SA mode you may lose service.</p>
+  </section>
+
+  <div class="msg" id="msg"></div>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const msg = (t, cls = "") => { const m = $("#msg"); m.textContent = t; m.className = "msg " + cls; };
+let busy = false;
+
+async function post(q) {
+  const r = await fetch("/cgi-bin/api?" + q, { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  return r.json();
+}
+
+function mark(attr, value) {
+  document.querySelectorAll(`[data-${attr}]`).forEach((b) => b.classList.toggle("on", b.dataset[attr] === value));
+}
+
+async function refresh() {
+  if (busy) return;
+  try {
+    const s = await (await fetch("/cgi-bin/api?a=status", { cache: "no-store" })).json();
+    $("#s-sim").textContent = s.sim_state || "-";
+    $("#s-op").textContent = s.operator || "-";
+    $("#s-rat").textContent = (s.rat || "-") + (s.net_live !== "unknown" ? `  (mode: ${s.net_live})` : "");
+    $("#s-nr").innerHTML = s.nr ? '<span class="ok">connected</span>' : "no";
+    mark("sim", s.sim);
+    mark("net", s.net);
+    $("#reboot-row").hidden = s.sim_active === s.sim_saved;
+  } catch (e) { msg("Could not read the status", "warn"); }
+}
+
+document.querySelectorAll("[data-sim]").forEach((b) => b.onclick = async () => {
+  busy = true; msg("Saving…");
+  try { const r = await post("a=sim&m=" + b.dataset.sim); msg(r.ok ? "Saved. Restart to apply it." : r.error, r.ok ? "ok" : "warn"); }
+  catch (e) { msg("Error", "warn"); }
+  busy = false; refresh();
+});
+
+document.querySelectorAll("[data-net]").forEach((b) => b.onclick = async () => {
+  if (b.dataset.net === "sa" && !confirm("In 5G SA mode you may lose service if your operator does not support SA. Continue?")) return;
+  busy = true; msg("Applying, the radio is restarting…");
+  document.querySelectorAll("button").forEach((x) => x.disabled = true);
+  try { const r = await post("a=net&m=" + b.dataset.net); msg(r.ok ? "Applied. Reconnecting can take 10-30 s." : r.error, r.ok ? "ok" : "warn"); }
+  catch (e) { msg("Error", "warn"); }
+  document.querySelectorAll("button").forEach((x) => x.disabled = false);
+  busy = false; refresh();
+});
+
+$("#reboot").onclick = async () => {
+  if (!confirm("Restart the device?")) return;
+  try { await post("a=reboot"); msg("Restarting… Reload this page in 1-2 minutes.", "ok"); } catch (e) { msg("Error", "warn"); }
+};
+
+refresh();
+setInterval(refresh, 6000);
+</script>
+</body>
+</html>

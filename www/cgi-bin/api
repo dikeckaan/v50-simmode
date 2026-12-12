@@ -1,0 +1,51 @@
+#!/system/bin/sh
+# GET  /cgi-bin/api?a=status                  -> JSON status
+# POST /cgi-bin/api?a=sim&m=psim|dual         -> save SIM mode (needs a reboot)
+# POST /cgi-bin/api?a=net&m=auto|nsa|lte|sa   -> save and apply network mode now
+# POST /cgi-bin/api?a=reboot
+# Changes must be POST with Content-Type application/json: a page on another site cannot send that without a
+# CORS preflight, which this server never answers, so it cannot change anything through the user's browser.
+. /data/adb/modules/v50_simmode/common.sh
+
+a=; m=
+for kv in $(echo "$QUERY_STRING" | tr '&' ' '); do
+    case $kv in a=*) a=${kv#a=} ;; m=*) m=${kv#m=} ;; esac
+done
+
+reply() { printf 'Content-Type: application/json\r\nCache-Control: no-store\r\n\r\n%s\n' "$1"; exit 0; }
+clean() { tr -d '"\\\r\n' ; }   # values go into JSON strings
+
+if [ "$a" != status ]; then
+    [ "$REQUEST_METHOD" = POST ] || reply '{"ok":false,"error":"POST required"}'
+    case $CONTENT_TYPE in application/json*) ;; *) reply '{"ok":false,"error":"bad content type"}' ;; esac
+fi
+
+case $a in
+status)
+    cops=$(at 'AT+COPS?' | grep '^+COPS' | clean)
+    tm=$(at 'AT+SPTESTMODE?' | sed -n 's/^+SPTESTMODE: *\([0-9]*\).*/\1/p')
+    phy=$(at 'AT+SPPHYCHINFO?' | grep '^+SPPHYCHINFO' | clean)
+    case $phy in *"|11,"*|*" 11,"*) nr=true ;; *) nr=false ;; esac
+    case $tm in 131) live=nsa ;; 3) live=lte ;; 128) live=sa ;; 134) live=auto ;; *) live=unknown ;; esac
+    reply "{\"ok\":true,\"sim\":\"$(sim_mode)\",\"sim_active\":\"$(cat "$RUN/active" 2>/dev/null | clean)\",\"sim_saved\":\"$(sim_prop "$(sim_mode)")\",\"net\":\"$(net_mode)\",\"net_live\":\"$live\",\"sim_state\":\"$(getprop gsm.sim.state | clean)\",\"operator\":\"$(getprop gsm.operator.alpha | clean)\",\"rat\":\"$(getprop gsm.network.type | clean)\",\"cops\":\"$cops\",\"nr\":$nr,\"phy\":\"$phy\"}"
+    ;;
+sim)
+    case $m in psim|dual) ;; *) reply '{"ok":false,"error":"mode must be psim or dual"}' ;; esac
+    echo "$m" > "$DATA/sim"
+    setprop persist.radio.multisim.config "$(sim_prop "$m")"
+    reply "{\"ok\":true,\"sim\":\"$m\",\"reboot\":true}"
+    ;;
+net)
+    case $m in auto|nsa|lte|sa) ;; *) reply '{"ok":false,"error":"mode must be auto, nsa, lte or sa"}' ;; esac
+    echo "$m" > "$DATA/net"
+    apply_net "$m"
+    reply "{\"ok\":true,\"net\":\"$m\"}"
+    ;;
+reboot)
+    ( sleep 2; reboot ) >/dev/null 2>&1 &
+    reply '{"ok":true}'
+    ;;
+*)
+    reply '{"ok":false,"error":"unknown action"}'
+    ;;
+esac
