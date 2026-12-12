@@ -23,7 +23,16 @@
   button:disabled { opacity:.5; cursor:default; }
   p.note { color:var(--muted); font-size:13px; margin:10px 0 0; }
   .msg { min-height:20px; font-size:14px; margin-top:4px; }
-  .ok { color:var(--ok); } .warn { color:var(--warn); }
+  .ok { color:var(--ok); } .warn { color:var(--warn); } .bad { color:#f87171; }
+  .tech { display:flex; align-items:baseline; gap:10px; margin-bottom:10px; }
+  .tech b { font-size:26px; letter-spacing:.01em; }
+  .tech span { color:var(--muted); font-size:13px; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; font-size:14px; margin-top:10px; }
+  th { text-align:left; color:var(--muted); font-weight:500; font-size:12px; padding:4px 6px 4px 0; }
+  td { padding:4px 6px 4px 0; border-top:1px solid var(--line); }
+  .sub { color:var(--muted); font-size:12px; margin-top:10px; display:flex; justify-content:space-between; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--muted); margin-right:6px; vertical-align:middle; }
+  .dot.live { background:var(--ok); }
 </style>
 </head>
 <body>
@@ -32,12 +41,20 @@
 
   <section>
     <h2>Status</h2>
+    <div class="tech"><b id="s-tech">…</b><span id="s-op"></span></div>
     <dl>
       <dt>SIM</dt><dd id="s-sim">…</dd>
-      <dt>Operator</dt><dd id="s-op">…</dd>
-      <dt>Connection</dt><dd id="s-rat">…</dd>
-      <dt>5G (NR)</dt><dd id="s-nr">…</dd>
+      <dt>Mode in modem</dt><dd id="s-mode">…</dd>
     </dl>
+    <table id="cells" hidden>
+      <thead><tr><th>Carrier</th><th>Band</th><th>Width</th><th>Channel</th><th>PCI</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <table id="sig" hidden>
+      <thead><tr><th>Signal</th><th>RSRP</th><th>RSRQ</th><th>SINR</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="sub"><span><span class="dot" id="live"></span><span id="updated">…</span></span><span id="ver"></span></div>
   </section>
 
   <section>
@@ -79,18 +96,55 @@ function mark(attr, value) {
   document.querySelectorAll(`[data-${attr}]`).forEach((b) => b.classList.toggle("on", b.dataset[attr] === value));
 }
 
+const SIM = { LOADED: "Ready", IMSI_READY: "Ready", READY: "Ready", ABSENT: "No SIM", PIN_REQUIRED: "PIN required",
+  PUK_REQUIRED: "PUK required", NOT_READY: "Starting…", NETWORK_LOCKED: "Locked to another network" };
+const MODE = { auto: "Automatic", nsa: "5G NSA only", lte: "4G only", sa: "5G SA only", unknown: "unknown" };
+const esc = (v) => String(v).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+// Rough quality bands, the usual rule of thumb for LTE/NR.
+function grade(v, good, ok, fair) {
+  if (v === null || v === undefined) return "<span>-</span>";
+  const c = v >= good ? "ok" : v >= ok ? "" : v >= fair ? "warn" : "bad";
+  return `<span class="${c}">${v}</span>`;
+}
+let inflight = false;
+
 async function refresh() {
-  if (busy) return;
+  if (busy || inflight || document.hidden) return;
+  inflight = true;
   try {
     const s = await (await fetch("/cgi-bin/api?a=status", { cache: "no-store" })).json();
-    $("#s-sim").textContent = s.sim_state || "-";
-    $("#s-op").textContent = s.operator || "-";
-    $("#s-rat").textContent = (s.rat || "-") + (s.net_live !== "unknown" ? `  (mode: ${s.net_live})` : "");
-    $("#s-nr").innerHTML = s.nr ? '<span class="ok">connected</span>' : "no";
+    $("#s-tech").textContent = s.tech || s.rat || "-";
+    $("#s-op").textContent = s.operator || "";
+    $("#s-sim").textContent = SIM[s.sim_state] || s.sim_state || "-";
+    $("#s-mode").textContent = MODE[s.net_live] || s.net_live;
+
+    const cells = s.cells || [];
+    $("#cells").hidden = !cells.length;
+    $("#cells tbody").innerHTML = cells.map((c) =>
+      `<tr><td>${c.rat === "NR" ? "5G" : "4G"}</td><td>${c.rat === "NR" ? "n" : "B"}${esc(c.band)}</td>` +
+      `<td>${c.bw ? esc(c.bw) + " MHz" : "-"}</td><td>${esc(c.arfcn)}</td><td>${esc(c.pci)}</td></tr>`).join("");
+
+    const sg = s.signal || {}, rows = [];
+    const has = (x) => x && (x.rsrp !== null || x.sinr !== null);
+    if (has(sg.lte) && cells.some((c) => c.rat === "LTE")) rows.push(["4G", sg.lte]);
+    if (has(sg.nr) && s.nr) rows.push(["5G", sg.nr]);
+    $("#sig").hidden = !rows.length;
+    $("#sig tbody").innerHTML = rows.map(([n, x]) =>
+      `<tr><td>${n}</td><td>${grade(x.rsrp, -80, -90, -100)}</td><td>${grade(x.rsrq, -10, -15, -20)}</td>` +
+      `<td>${grade(x.sinr, 20, 13, 0)}</td></tr>`).join("");
+
     mark("sim", s.sim);
     mark("net", s.net);
     $("#reboot-row").hidden = s.sim_active === s.sim_saved;
-  } catch (e) { msg("Could not read the status", "warn"); }
+    $("#ver").textContent = s.version ? "module " + s.version : "";
+    $("#live").classList.add("live");
+    $("#updated").textContent = "Updated " + new Date().toLocaleTimeString();
+    if ($("#msg").textContent === "Could not read the status") msg("");
+  } catch (e) {
+    $("#live").classList.remove("live");
+    msg("Could not read the status", "warn");
+  }
+  inflight = false;
 }
 
 document.querySelectorAll("[data-sim]").forEach((b) => b.onclick = async () => {
@@ -116,7 +170,8 @@ $("#reboot").onclick = async () => {
 };
 
 refresh();
-setInterval(refresh, 6000);
+setInterval(refresh, 5000);
+document.addEventListener("visibilitychange", refresh);
 </script>
 </body>
 </html>

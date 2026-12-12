@@ -24,7 +24,8 @@ Requires root with Magisk 20.4 or newer (tested on Magisk 28.1, firmware `V50_V1
 
 ## How it works
 
-- In single-SIM mode the module keeps `gsm.sim.state` padded to two entries (`LOADED,ABSENT`). ZTE's own web UI at 192.168.0.1 expects two entries and otherwise fails its status request (HTTP 500) and stays on the login page.
+- **Connection type**: Android reports 5G NSA as plain "LTE", so the panel reads the serving carriers from the modem (`AT+SPPHYCHINFO?`) and shows 5G NSA when an NR carrier runs next to LTE. Signal values come from Android's telephony registry.
+- In single-SIM mode the module keeps `gsm.sim.state` padded to two entries (`LOADED,ABSENT`). ZTE's own web UI at 192.168.0.1 expects two entries and otherwise fails its status request (HTTP 500) and stays on the login page. The same background loop restarts the panel's web server if it stops.
 - **SIM mode** sets `persist.radio.multisim.config` (`ssss` for single SIM, `dsds` for dual). The radio stack reads it at start, so `service.sh` applies the saved choice at boot and restarts once if it changed.
 - **Network mode** uses `AT+SPTESTMODE` on `/dev/stty_nr10`, a modem channel the Android RIL does not use. The Android RIL pushes its own mode whenever the radio comes on, so the mode is set while the radio is off (`AT+CFUN=4` → `AT+SPTESTMODE` → `AT+CFUN=1`). For `4G only`, Android's allowed network types are also set to LTE, so Android itself keeps NR off.
 - **Web server**: BusyBox `httpd` from Magisk on port 8899, with a CGI script (`www/cgi-bin/api`).
@@ -33,7 +34,7 @@ Requires root with Magisk 20.4 or newer (tested on Magisk 28.1, firmware `V50_V1
 
 | Request | Effect |
 |---|---|
-| `GET /cgi-bin/api?a=status` | JSON status |
+| `GET /cgi-bin/api?a=status` | JSON status: connection type (`tech`: 5G NSA, 5G SA, 4G+, 4G), serving carriers (`cells`: band, bandwidth, channel, PCI), signal (`signal`: RSRP/RSRQ/SINR for 4G and 5G), SIM and mode state |
 | `POST /cgi-bin/api?a=sim&m=psim\|dual` | Save the SIM mode (restart to apply) |
 | `POST /cgi-bin/api?a=net&m=auto\|nsa\|lte\|sa` | Save and apply the network mode |
 | `POST /cgi-bin/api?a=reboot` | Restart the device |

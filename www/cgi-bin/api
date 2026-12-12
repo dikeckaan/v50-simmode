@@ -5,7 +5,8 @@
 # POST /cgi-bin/api?a=reboot
 # Changes must be POST with Content-Type application/json: a page on another site cannot send that without a
 # CORS preflight, which this server never answers, so it cannot change anything through the user's browser.
-. /data/adb/modules/v50_simmode/common.sh
+MODDIR=/data/adb/modules/v50_simmode
+. "$MODDIR/common.sh"
 
 a=; m=
 for kv in $(echo "$QUERY_STRING" | tr '&' ' '); do
@@ -25,9 +26,42 @@ status)
     cops=$(at 'AT+COPS?' | grep '^+COPS' | clean)
     tm=$(at 'AT+SPTESTMODE?' | sed -n 's/^+SPTESTMODE: *\([0-9]*\).*/\1/p')
     phy=$(at 'AT+SPPHYCHINFO?' | grep '^+SPPHYCHINFO' | clean)
-    case $phy in *"|11,"*|*" 11,"*) nr=true ;; *) nr=false ;; esac
     case $tm in 131) live=nsa ;; 3) live=lte ;; 128) live=sa ;; 134) live=auto ;; *) live=unknown ;; esac
-    reply "{\"ok\":true,\"sim\":\"$(sim_mode)\",\"sim_active\":\"$(cat "$RUN/active" 2>/dev/null | clean)\",\"sim_saved\":\"$(sim_prop "$(sim_mode)")\",\"net\":\"$(net_mode)\",\"net_live\":\"$live\",\"sim_state\":\"$(getprop gsm.sim.state | clean)\",\"operator\":\"$(getprop gsm.operator.alpha | clean)\",\"rat\":\"$(getprop gsm.network.type | clean)\",\"cops\":\"$cops\",\"nr\":$nr,\"phy\":\"$phy\"}"
+
+    # Serving carriers. +SPPHYCHINFO: one entry per carrier, separated by "|":
+    # rat(13 LTE, 11 NR),index,dl_arfcn,ul_arfcn,dl_bw,ul_bw,?,?,pci,band. LTE bandwidth is an index, NR is MHz.
+    cells=$(echo "${phy#*: }" | $BB awk -v RS='|' -F, '
+        BEGIN { split("1.4 3 5 10 15 20", lbw, " ") }
+        NF >= 10 && ($1 == 11 || $1 == 13) {
+            nr = ($1 == 11); b = nr ? $5 + 0 : lbw[$5 + 1]
+            printf "%s{\"rat\":\"%s\",\"band\":%d,\"arfcn\":%d,\"pci\":%d,\"bw\":%s}", (n++ ? "," : ""),
+                (nr ? "NR" : "LTE"), $10, $3, $9, (b == "" || b == 0 ? "null" : b)
+        }')
+    case $cells in *'"NR"'*) nr=true ;; *) nr=false ;; esac
+    lte_n=$(echo "$cells" | grep -o '"LTE"' | wc -l)
+    rat=$(getprop gsm.network.type | clean)
+    # Android reports NSA as plain "LTE"; the carrier list says what is really in use.
+    if [ -z "$cells" ]; then tech=${rat:-"No service"}
+    elif $nr && [ "$lte_n" -gt 0 ]; then tech="5G NSA"
+    elif $nr; then tech="5G SA"
+    elif [ "$lte_n" -gt 1 ]; then tech="4G+"
+    else tech="4G"
+    fi
+
+    # Signal from Android's telephony registry (2147483647 = not available).
+    sig=$(dumpsys telephony.registry 2>/dev/null | grep -m1 'mSignalStrength=')
+    lte=; nrs=
+    case $sig in *mLte=*) lte=${sig#*mLte=}; lte=${lte%%mNr=*} ;; esac
+    case $sig in *mNr=*) nrs=${sig#*mNr=}; nrs=${nrs%%\}*} ;; esac
+    val() {
+        v=$(echo "$1" | sed -n "s/.*[ {]$2 *= *\(-\{0,1\}[0-9][0-9]*\).*/\1/p")
+        case $v in ''|2147483647|-2147483648) echo null ;; *) echo "$v" ;; esac
+    }
+    signal="{\"lte\":{\"rsrp\":$(val "$lte" rsrp),\"rsrq\":$(val "$lte" rsrq),\"sinr\":$(val "$lte" rssnr)},\"nr\":{\"rsrp\":$(val "$nrs" ssRsrp),\"rsrq\":$(val "$nrs" ssRsrq),\"sinr\":$(val "$nrs" ssSinr)}}"
+
+    sim_state=$(getprop gsm.sim.state | clean); sim_state=${sim_state%%,*}
+    ver=$(sed -n 's/^version=//p' "$MODDIR/module.prop" | clean)
+    reply "{\"ok\":true,\"version\":\"$ver\",\"sim\":\"$(sim_mode)\",\"sim_active\":\"$(cat "$RUN/active" 2>/dev/null | clean)\",\"sim_saved\":\"$(sim_prop "$(sim_mode)")\",\"net\":\"$(net_mode)\",\"net_live\":\"$live\",\"sim_state\":\"$sim_state\",\"operator\":\"$(getprop gsm.operator.alpha | clean)\",\"rat\":\"$rat\",\"tech\":\"$tech\",\"nr\":$nr,\"cells\":[$cells],\"signal\":$signal,\"cops\":\"$cops\",\"phy\":\"$phy\"}"
     ;;
 sim)
     case $m in psim|dual) ;; *) reply '{"ok":false,"error":"mode must be psim or dual"}' ;; esac

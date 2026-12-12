@@ -27,22 +27,23 @@ if [ "$(getprop persist.radio.multisim.config)" != "$want" ]; then
 fi
 rm -f "$DATA"/.rebooted_* 2>/dev/null
 
-# Stock web UI fix: in single-SIM mode gsm.sim.state has one entry, but ZTE's web
-# server (com.zte.web, ElfNetworkManager.isPhysicalCardAbsent) expects two and
-# returns null, which makes the status request fail with HTTP 500 and leaves the
-# 192.168.0.1 UI stuck on the login page. Report the disabled second slot as ABSENT.
-if [ "$(getprop persist.radio.multisim.config)" = ssss ]; then
-    (
-        while :; do
+# Background keeper, every 5 s:
+# - Stock web UI fix: in single-SIM mode gsm.sim.state has one entry, but ZTE's web server
+#   (com.zte.web, ElfNetworkManager.isPhysicalCardAbsent) expects two and returns null, which makes
+#   its status request fail with HTTP 500 and leaves the 192.168.0.1 UI stuck on the login page.
+#   The disabled second slot is reported as ABSENT.
+# - Restarts the panel's httpd if it has stopped.
+single=false; [ "$(getprop persist.radio.multisim.config)" = ssss ] && single=true
+(
+    while :; do
+        if $single; then
             s=$(getprop gsm.sim.state)
-            case $s in
-                *,*) ;;
-                *) setprop gsm.sim.state "${s:-ABSENT},ABSENT" ;;
-            esac
-            sleep 5
-        done
-    ) &
-fi
+            case $s in *,*) ;; *) setprop gsm.sim.state "${s:-ABSENT},ABSENT" ;; esac
+        fi
+        $BB netstat -ltn 2>/dev/null | grep -q ":$PORT " || $BB httpd -p "$PORT" -h "$MODDIR/www" -c "$MODDIR/httpd.conf"
+        sleep 5
+    done
+) &
 
 # Network mode: only touched when it is not the stock automatic mode.
 m=$(net_mode)
